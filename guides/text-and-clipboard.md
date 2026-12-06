@@ -55,7 +55,9 @@ and never visual line breaks — so they stay stable when the viewport resizes.
 | `Y` | Copy the whole content |
 
 Mouse press, drag and release set and extend the selection; dragging past the
-top or bottom edge scrolls. The wheel scrolls without moving the cursor.
+top or bottom edge scrolls. The wheel and the scrollbar scroll without moving
+the cursor or selection: drag the thumb, or press the track to move the thumb
+to the pointer.
 
 A focused `#text_view{}` swallows other character keys so they cannot trigger
 screen shortcuts by accident — `q` is the exception and still reaches the

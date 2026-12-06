@@ -83,7 +83,9 @@ visible.
 into the result, tracking `offset` in lines. Page keys move the offset when the
 scroll container is focused; the mouse wheel moves whichever scrollable element
 is under the pointer, falling back to the focused one. `show_scrollbar = true`
-(the default) reserves the rightmost column for the indicator.
+(the default) reserves the rightmost column for the scrollbar: drag its thumb,
+or press the track to move the thumb to the pointer. This needs an `id` but not
+`focusable`; a focusable container also takes focus from the press.
 
 Long tables should use `#table{height = fill}` rather than a `#scroll{}`
 wrapper: the table paginates internally and keeps its header row fixed. See

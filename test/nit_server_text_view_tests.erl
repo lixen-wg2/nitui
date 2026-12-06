@@ -136,6 +136,51 @@ drag_autoscroll_and_focus_invalidation_test() ->
     ?assertEqual(Dragged, element_view(Result)),
     ?assertEqual([], maps:get(log, Result)).
 
+scrollbar_drag_scrolls_without_moving_cursor_or_selection_test_() ->
+    [?_test(begin
+        %% Five lines in three rows: a one-row thumb in bar column 20.
+        V = (viewer())#text_view{show_scrollbar = true, focusable = Focusable,
+                                 cursor_pos = 3, selection_anchor = 1},
+        Steps = [{{mouse, click, left, 20, 1}, 0},
+                 {{mouse, motion, left, 20, 2}, 1},
+                 {{mouse, motion, left, 20, 3}, 2},
+                 {{mouse, release, left, 20, 3}, 2},
+                 {{mouse, motion, left, 20, 1}, 2},
+                 {{mouse, click, left, 20, 1}, 0}],
+        lists:foldl(fun({Event, Offset}, Prefix) ->
+            Events = Prefix ++ [Event],
+            R = run(V, undefined, Events),
+            ?assertEqual(V#text_view{offset = Offset}, element_view(R)),
+            ?assertEqual([], maps:get(log, R)),
+            Events
+        end, [], Steps)
+    end) || Focusable <- [true, false]].
+
+scrollbar_drag_survives_refresh_but_not_modal_test_() ->
+    [?_test(begin
+        V = (viewer())#text_view{show_scrollbar = true},
+        R = run(V, undefined,
+                [{mouse, click, left, 20, 1} | Transition] ++ [{mouse, motion, left, 20, 3}]),
+        ?assertMatch(#text_view{offset = Offset, cursor_pos = 0,
+                                selection_anchor = undefined}, element_view(R))
+    end) || {Transition, Offset} <- [
+        {[{test_info, refresh_tick}], 2},
+        {[{test_cast, {set_modal, modal(#text{content = <<"Modal">>})}},
+          {test_cast, close_modal}], 0},
+        {[{test_info, {resize, 60, 20}}], 0}
+    ]].
+
+modal_viewer_scrollbar_drags_without_touching_background_test() ->
+    V = (viewer())#text_view{show_scrollbar = true},
+    M = modal(V#text_view{id = modal_view}),
+    {ok, B} = nit_bounds:find_element_bounds(M, modal_view, #bounds{}),
+    Col = B#bounds.x + B#bounds.width, Row = B#bounds.y + 1,
+    R = run(V, M, [{mouse, click, left, Col, Row}, {mouse, motion, left, Col, Row + 2}]),
+    ?assertEqual(V, element_view(R)),
+    ?assertMatch(#text_view{offset = 2, cursor_pos = 0},
+                 nit_focus:find_element(maps:get(modal, R), modal_view)),
+    ?assertEqual([], maps:get(log, R)).
+
 wheel_scrolls_hovered_viewer_without_stealing_focus_test() ->
     V = viewer(),
     Tree = #panel{children = [V, V#text_view{id = other, x = 30}]},

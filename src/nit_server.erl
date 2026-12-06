@@ -75,6 +75,8 @@ Users implement a `nit_callback` module with:
     %% Periodic refresh timer for live updates
     refresh_timer = undefined :: undefined | reference(),  %% Timer ref for periodic refresh
     text_view_drag = undefined :: undefined | {main | modal, term(), term()},
+    %% Survives view rebuilds so periodic refreshes do not end a thumb drag.
+    scrollbar_drag = undefined :: undefined | {main | modal, term(), non_neg_integer()},
     text_view_paste = false :: boolean(),
     clipboard_copy = fun nit_clipboard:copy/1 :: fun((binary()) -> term()),
     fullscreen = undefined :: undefined | #fullscreen{}
@@ -223,6 +225,7 @@ handle_info({resize, Cols, Rows}, State) ->
     NewBounds = #bounds{width = Cols, height = Rows},
     NewState = prepare_render_state(State#nit_state{bounds = NewBounds,
                                                    text_view_drag = undefined,
+                                                   scrollbar_drag = undefined,
                                                    prev_screen = undefined}, resize),
     nit_tty:clear(),
     {noreply, render_diff(NewState)};
@@ -289,11 +292,12 @@ safe_callback_tick(Cb, UserState) ->
 %% Set/update the active modal, picking an initial focus inside it.
 activate_modal(State, Modal) ->
     State#nit_state{modal = Modal, modal_focus = init_modal_focus(Modal),
-                    text_view_drag = undefined}.
+                    text_view_drag = undefined, scrollbar_drag = undefined}.
 
 %% Clear the active modal and its focus tracking.
 deactivate_modal(State) ->
-    State#nit_state{modal = undefined, modal_focus = undefined, text_view_drag = undefined}.
+    State#nit_state{modal = undefined, modal_focus = undefined, text_view_drag = undefined,
+                    scrollbar_drag = undefined}.
 
 init_modal_focus(undefined) ->
     undefined;
@@ -359,7 +363,8 @@ set_active_child(modal, State = #nit_state{modal_focus = MF}, Ch) ->
 %% Keep viewer interactions native. In particular, never rebuild the application
 %% view in response to cursor movement, selection, wheel scrolling or copying.
 route_input({ctrl, $c} = Event, State) ->
-    handle_input(Event, State#nit_state{text_view_drag = undefined, text_view_paste = false});
+    handle_input(Event, State#nit_state{text_view_drag = undefined, scrollbar_drag = undefined,
+                                        text_view_paste = false});
 route_input({paste, 'end'}, State) ->
     {noreply, State#nit_state{text_view_paste = false}};
 route_input(_Event, State = #nit_state{text_view_paste = true}) ->
@@ -367,14 +372,18 @@ route_input(_Event, State = #nit_state{text_view_paste = true}) ->
 route_input({paste, start}, State) ->
     {Tree, FC, Ch, _Ids, _Where} = active_focus(State),
     IsViewer = is_record(nit_focus:text_view_target(Tree, FC, Ch), text_view),
-    {noreply, State#nit_state{text_view_paste = IsViewer, text_view_drag = undefined}};
+    {noreply, State#nit_state{text_view_paste = IsViewer, text_view_drag = undefined,
+                              scrollbar_drag = undefined}};
+route_input({mouse, motion, left, _Col, Row}, State = #nit_state{scrollbar_drag = Capture})
+        when Capture =/= undefined ->
+    scrollbar_drag(Row, State);
 route_input({mouse, motion, left, Col, Row}, State = #nit_state{text_view_drag = Capture})
         when Capture =/= undefined ->
     text_view_drag(drag, Col, Row, State);
 route_input({mouse, release, _Button, Col, Row}, State) ->
-    text_view_drag(release, Col, Row, State);
+    text_view_drag(release, Col, Row, State#nit_state{scrollbar_drag = undefined});
 route_input({mouse, click, left, Col, Row} = Event, State0) ->
-    State = State0#nit_state{text_view_drag = undefined},
+    State = State0#nit_state{text_view_drag = undefined, scrollbar_drag = undefined},
     {Tree, OldFC, OldCh, Ids, Where} = active_focus(State),
     case nit_hit:find_at(Tree, Col, Row, State#nit_state.bounds) of
         {text_view, Id} ->
@@ -388,8 +397,13 @@ route_input({mouse, click, left, Col, Row} = Event, State0) ->
                         true -> {noreply, Pressed};
                         false -> {noreply, render_diff(Pressed)}
                     end;
-                false -> {noreply, State}
+                false ->
+                    case text_view_scrollbar_press(View, Col, Row, State) of
+                        not_found -> {noreply, State};
+                        Pressed -> Pressed
+                    end
             end;
+        {scrollbar, Id} -> scrollbar_press(Id, Col, Row, State);
         _ -> handle_input(Event, State)
     end;
 route_input({mouse, scroll, Dir, Col, Row} = Event, State) when Dir =:= up; Dir =:= down ->
@@ -413,7 +427,7 @@ route_input({mouse, scroll, Dir, Col, Row} = Event, State) when Dir =:= up; Dir 
 route_input({mouse, _, _, _, _} = Event, State) ->
     handle_input(Event, State);
 route_input(Event, State0) ->
-    State = State0#nit_state{text_view_drag = undefined},
+    State = State0#nit_state{text_view_drag = undefined, scrollbar_drag = undefined},
     {Tree, FC, Ch, _Ids, Where} = active_focus(State),
     case nit_focus:text_view_target(Tree, FC, Ch) of
         #text_view{} = View -> route_text_view_key(Event, View, Where, Tree, State);
@@ -482,7 +496,23 @@ copy_text_view(View, Mode, Where, Tree, State = #nit_state{clipboard_copy = Copy
     end,
     render_text_view(Where, Tree, View#text_view{copy_status = Result}, State).
 
-text_view_press(View = #text_view{id = Id}, Col, Row, State) ->
+text_view_press(View, Col, Row, State) ->
+    case text_view_scrollbar_press(View, Col, Row, State) of
+        not_found -> text_view_content_press(View, Col, Row, State);
+        Pressed -> Pressed
+    end.
+
+text_view_scrollbar_press(View = #text_view{id = Id}, Col, Row, State) ->
+    {Tree, _FC, _Ch, _Ids, Where} = active_focus(State),
+    {ok, Resolved} = nit_bounds:find_element_bounds(Tree, Id, State#nit_state.bounds),
+    case nit_el_text_view:scrollbar_press(View, Col, Row, Resolved) of
+        {ok, Scrolled, Grab} ->
+            render_text_view(Where, Tree, Scrolled,
+                             State#nit_state{scrollbar_drag = {Where, Id, Grab}});
+        not_found -> not_found
+    end.
+
+text_view_content_press(View = #text_view{id = Id}, Col, Row, State) ->
     {Tree, _FC, _Ch, _Ids, Where} = active_focus(State),
     {ok, Resolved} = nit_bounds:find_element_bounds(Tree, Id, State#nit_state.bounds),
     case nit_el_text_view:hit_action(View, Col, Row, Resolved) of
@@ -513,6 +543,48 @@ text_view_drag(Phase, Col, Row, State) ->
                 not_found -> {noreply, State#nit_state{text_view_drag = undefined}}
             end;
         _ -> {noreply, State#nit_state{text_view_drag = undefined}}
+    end.
+
+%% Focusable scroll containers take focus from a scrollbar press like any other click.
+scrollbar_press(Id, Col, Row, State) ->
+    {Tree, _FC, _Ch, Ids, Where} = active_focus(State),
+    Scroll = nit_focus:find_element(Tree, Id),
+    case nit_bounds:find_element_bounds(Tree, Id, State#nit_state.bounds) of
+        {ok, Resolved} ->
+            case nit_el_scroll:scrollbar_press(Scroll, Col, Row, Resolved) of
+                {ok, NewScroll, Grab} ->
+                    NewTree = nit_tree:update(Tree, Id, NewScroll),
+                    Pressed = case Scroll#scroll.focusable of
+                        true ->
+                            FC = nit_engine:focus_container_for(Tree, Id),
+                            update_cursor_timer(set_active(Where, State, NewTree, FC, Id, Ids));
+                        false ->
+                            set_active_tree(Where, State, NewTree)
+                    end,
+                    {noreply, render_diff(Pressed#nit_state{scrollbar_drag = {Where, Id, Grab}})};
+                not_found -> {noreply, State}
+            end;
+        not_found -> {noreply, State}
+    end.
+
+scrollbar_drag(Row, State = #nit_state{scrollbar_drag = {Where, Id, Grab}}) ->
+    {Tree, _FC, _Ch, _Ids, Active} = active_focus(State),
+    Element = nit_focus:find_element(Tree, Id),
+    Dragged = case Active =:= Where andalso
+                   nit_bounds:find_element_bounds(Tree, Id, State#nit_state.bounds) of
+        {ok, Resolved} when is_record(Element, scroll) ->
+            nit_el_scroll:scrollbar_drag(Element, Grab, Row, Resolved);
+        {ok, Resolved} when is_record(Element, text_view) ->
+            nit_el_text_view:scrollbar_drag(Element, Grab, Row, Resolved);
+        _ -> cancel
+    end,
+    case Dragged of
+        cancel -> {noreply, State#nit_state{scrollbar_drag = undefined}};
+        Element -> {noreply, State};
+        #scroll{} ->
+            NewTree = nit_tree:update(Tree, Id, Dragged),
+            {noreply, render_diff(set_active_tree(Where, State, NewTree))};
+        #text_view{} -> render_text_view(Where, Tree, Dragged, State)
     end.
 
 render_text_view(Where, Tree, View, State) ->
@@ -1623,6 +1695,7 @@ enter_fullscreen(Id, NewUS, State, MergeFromTree) ->
                 user_state = NewUS,
                 tree = FullTree,
                 text_view_drag = undefined,
+                scrollbar_drag = undefined,
                 fullscreen = Saved,
                 focused_container = Container,
                 focused_child = Child,
@@ -1666,6 +1739,7 @@ exit_fullscreen(NewUS, State = #nit_state{fullscreen = FS, callback = Cb,
         user_state = NewUS,
         tree = BaseTree,
         text_view_drag = undefined,
+        scrollbar_drag = undefined,
         fullscreen = undefined,
         focused_container = Container,
         focused_child = Child,
@@ -1710,6 +1784,7 @@ do_switch(NewModule, Args, State) ->
                 user_state = NewUS,
                 tree = NewTree,
                 text_view_drag = undefined,
+                scrollbar_drag = undefined,
                 focused_container = NewContainer,
                 focused_child = NewChild,
                 container_ids = ContainerIds,
@@ -1765,6 +1840,7 @@ do_push(NewModule, Args, State = #nit_state{
                 user_state = NewUS,
                 tree = NewTree,
                 text_view_drag = undefined,
+                scrollbar_drag = undefined,
                 focused_container = NewContainer,
                 focused_child = NewChild,
                 container_ids = ContainerIds,
@@ -1821,6 +1897,7 @@ do_pop(State = #nit_state{nav_stack = [Entry | Rest]}) ->
         user_state = US,
         tree = NewTree,
         text_view_drag = undefined,
+        scrollbar_drag = undefined,
         focused_container = NewFC,
         focused_child = NewFCh,
         container_ids = ContainerIds,

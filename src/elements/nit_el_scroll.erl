@@ -15,6 +15,8 @@ Supports vertical scrolling with optional scrollbar indicator.
 
 -export([render/3, height/2, width/2, fixed_width/1]).
 -export([content_size/2]).
+-export([scrollbar_press/4, scrollbar_drag/4]).
+-export([thumb/3, thumb_press/4, thumb_drag/5]).
 
 %%====================================================================
 %% nit_element callbacks
@@ -70,6 +72,78 @@ content_size(#scroll{children = Children, show_scrollbar = ShowBar}, Bounds) ->
             {ContentWidth, calculate_content_height(Children, Bounds#bounds{width = ContentWidth})};
         false ->
             {Bounds#bounds.width, TotalHeight}
+    end.
+
+-doc """
+Press the scrollbar at one-based terminal coordinates, given resolved
+viewport bounds. Pressing the thumb grabs it in place; pressing the track
+moves the thumb under the pointer. Returns the grabbed thumb row for
+`scrollbar_drag/4`, or `not_found` when the press misses a shown scrollbar.
+""".
+-spec scrollbar_press(#scroll{}, integer(), integer(), #bounds{}) ->
+    {ok, #scroll{}, non_neg_integer()} | not_found.
+scrollbar_press(Scroll, Col, Row, #bounds{x = X, y = Y, width = W} = Bounds) ->
+    case scrollbar_track(Scroll, Bounds) of
+        {ok, Height, Total, Offset} when Col =:= X + W, Row > Y, Row =< Y + Height ->
+            {NewOffset, Grab} = thumb_press(Height, Total, Offset, Row - Y - 1),
+            {ok, Scroll#scroll{offset = NewOffset}, Grab};
+        _ ->
+            not_found
+    end.
+
+-doc "Drag a thumb grabbed by `scrollbar_press/4` to a one-based pointer row.".
+-spec scrollbar_drag(#scroll{}, non_neg_integer(), integer(), #bounds{}) -> #scroll{}.
+scrollbar_drag(Scroll, Grab, Row, Bounds) ->
+    case scrollbar_track(Scroll, Bounds) of
+        {ok, Height, Total, Offset} ->
+            NewOffset = thumb_drag(Height, Total, Offset, Grab, Row - Bounds#bounds.y - 1),
+            Scroll#scroll{offset = NewOffset};
+        none ->
+            Scroll
+    end.
+
+-doc """
+Thumb `{Top, Size}` in rows of a `Height`-row track over `Total` content
+rows scrolled to `Offset`. The text view shares this scrollbar geometry.
+""".
+-spec thumb(pos_integer(), pos_integer(), non_neg_integer()) ->
+    {non_neg_integer(), pos_integer()}.
+thumb(Height, Total, Offset) ->
+    Size = max(1, (Height * Height) div Total),
+    MaxOffset = Total - Height,
+    Top = if MaxOffset > 0 -> (Offset * (Height - Size)) div MaxOffset;
+             true -> 0
+          end,
+    {Top, Size}.
+
+-doc """
+Press zero-based track row `Row`. Returns the new offset and the grabbed row
+within the thumb: a pressed thumb stays put, otherwise its middle moves to
+the pointer.
+""".
+-spec thumb_press(pos_integer(), pos_integer(), non_neg_integer(), integer()) ->
+    {non_neg_integer(), non_neg_integer()}.
+thumb_press(Height, Total, Offset, Row) ->
+    {Top, Size} = thumb(Height, Total, Offset),
+    Grab = case Row >= Top andalso Row < Top + Size of
+        true -> Row - Top;
+        false -> Size div 2
+    end,
+    {thumb_drag(Height, Total, Offset, Grab, Row), Grab}.
+
+-doc """
+Offset that puts the thumb's grabbed row at zero-based track row `Row`.
+`Offset` is kept while the thumb would not move; otherwise this is the
+smallest offset that draws the thumb at the clamped target row.
+""".
+-spec thumb_drag(pos_integer(), pos_integer(), non_neg_integer(), non_neg_integer(),
+                 integer()) -> non_neg_integer().
+thumb_drag(Height, Total, Offset, Grab, Row) ->
+    {Top, Size} = thumb(Height, Total, Offset),
+    Span = Height - Size,
+    case min(max(0, Row - Grab), Span) of
+        Top -> Offset;
+        NewTop -> (NewTop * (Total - Height) + Span - 1) div Span
     end.
 
 %%====================================================================
@@ -181,21 +255,24 @@ char_to_binary(Bin) when is_binary(Bin) ->
 clamp_offset(Offset, TotalHeight, ViewHeight) ->
     min(max(0, Offset), max(0, TotalHeight - ViewHeight)).
 
+%% Mirror render/3: the bar is shown only when the remeasured content overflows.
+scrollbar_track(#scroll{visible = true, show_scrollbar = true, offset = Offset} = Scroll,
+                Bounds) ->
+    Height = max(1, Bounds#bounds.height),
+    case content_size(Scroll, Bounds) of
+        {_Width, Total} when Total > Height ->
+            {ok, Height, Total, clamp_offset(Offset, Total, Height)};
+        _ ->
+            none
+    end;
+scrollbar_track(_Scroll, _Bounds) ->
+    none.
+
 render_scrollbar(Bounds, Offset, TotalHeight, ViewHeight, BaseStyle) ->
     %% Calculate scrollbar position and size
     BarX = Bounds#bounds.x + Bounds#bounds.width - 1,
     BarY = Bounds#bounds.y,
-    
-    %% Scrollbar thumb size (minimum 1)
-    ThumbSize = max(1, (ViewHeight * ViewHeight) div TotalHeight),
-    
-    %% Scrollbar thumb position
-    MaxOffset = TotalHeight - ViewHeight,
-    ThumbPos = if MaxOffset > 0 ->
-                      (Offset * (ViewHeight - ThumbSize)) div MaxOffset;
-                  true ->
-                      0
-               end,
+    {ThumbPos, ThumbSize} = thumb(ViewHeight, TotalHeight, Offset),
     
     %% Render scrollbar track and thumb
     Style = maps:merge(#{fg => gray}, BaseStyle),

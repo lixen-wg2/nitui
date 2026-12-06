@@ -137,7 +137,7 @@ scroll_container_clips_and_translates_cell_hits_test() ->
                      focusable = true, children = [Table]},
     ?assertEqual({table_cell, rows, 4, name}, hit(Scroll, 1, 1)),
     ?assertEqual({table_cell, rows, 5, name}, hit(Scroll, 1, 2)),
-    ?assertEqual({scroll, viewport}, hit(Scroll, 10, 1)),
+    ?assertEqual({scrollbar, viewport}, hit(Scroll, 10, 1)),
     ?assertEqual(not_found, hit(Scroll, 1, 3)).
 
 table() ->
