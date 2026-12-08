@@ -16,6 +16,7 @@ is changed here.
 
 -export([render/3, height/2, width/2, fixed_width/1]).
 -export([bounds/2, key/3, mouse/5, scroll/4, copy_text/2, hit_action/4, merge/2]).
+-export([scrollbar_press/4, scrollbar_drag/4]).
 
 %% Lines share source boundary indexes at soft wraps. A boundary shared by
 %% two lines belongs to the next line (including for cursor navigation).
@@ -158,6 +159,33 @@ scroll(View, Direction, Lines, Bounds) when Direction =:= up; Direction =:= down
     View#text_view{offset = safe_offset(safe_offset(View#text_view.offset, Layout) + Delta,
                                        Layout)};
 scroll(View, _Direction, _Lines, _Bounds) -> View.
+
+%% Scrollbar presses and drags move the offset only, never the cursor or selection.
+-spec scrollbar_press(#text_view{}, integer(), integer(), #bounds{}) ->
+    {ok, #text_view{}, non_neg_integer()} | not_found.
+scrollbar_press(View, Col, Row, #bounds{x = X, y = Y, width = W} = Bounds) ->
+    Layout = layout(display_source(View), View, Bounds),
+    case Layout#layout.bar andalso Col =:= X + W andalso
+         Row > Y andalso Row =< Y + Layout#layout.height of
+        true ->
+            {Offset, Grab} = nit_el_scroll:thumb_press(
+                Layout#layout.height, Layout#layout.count,
+                safe_offset(View#text_view.offset, Layout), Row - Y - 1),
+            {ok, View#text_view{offset = Offset}, Grab};
+        false -> not_found
+    end.
+
+-spec scrollbar_drag(#text_view{}, non_neg_integer(), integer(), #bounds{}) -> #text_view{}.
+scrollbar_drag(View, Grab, Row, Bounds) ->
+    Layout = layout(display_source(View), View, Bounds),
+    case Layout#layout.bar of
+        true ->
+            Offset = nit_el_scroll:thumb_drag(
+                Layout#layout.height, Layout#layout.count,
+                safe_offset(View#text_view.offset, Layout), Grab, Row - Bounds#bounds.y - 1),
+            View#text_view{offset = Offset};
+        false -> View
+    end.
 
 -spec copy_text(#text_view{}, selection | all) ->
     {ok, binary()} | {error, no_selection | invalid_text}.
@@ -480,8 +508,7 @@ paint(X, Y, Text, Style) ->
 
 render_bar(_Bounds, #layout{bar = false}, _Offset, _Style) -> [];
 render_bar(Bounds, #layout{height = H, count = Total}, Offset, Style) ->
-    Thumb = max(1, H * H div Total),
-    Top = Offset * (H - Thumb) div (Total - H),
+    {Top, Thumb} = nit_el_scroll:thumb(H, Total, Offset),
     BarStyle = maps:merge(Style, #{fg => gray}),
     [paint(Bounds#bounds.x + Bounds#bounds.width - 1, Bounds#bounds.y + Row,
            case Row >= Top andalso Row < Top + Thumb of

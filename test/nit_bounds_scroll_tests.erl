@@ -50,6 +50,53 @@ nested_vbox_local_offsets_and_spacing_test() ->
     ?assertEqual({ok, #bounds{x = 3, y = 7, width = 39, height = 5}},
                  nit_bounds:find_element_bounds(Scroll, tree, Bounds)).
 
+scrollbar_thumb_follows_pointer_and_press_keeps_offset_test_() ->
+    [?_test(begin
+        MaxOffset = Total - Height,
+        {0, Size} = nit_el_scroll:thumb(Height, Total, 0),
+        Offsets = [nit_el_scroll:thumb_drag(Height, Total, 0, 0, Row)
+                   || Row <- lists:seq(-2, Height + 2)],
+        ?assertEqual(lists:sort(Offsets), Offsets),
+        ?assertEqual({0, MaxOffset}, {hd(Offsets), lists:last(Offsets)}),
+        %% Every thumb row the pointer drags to is drawn exactly there.
+        [?assertEqual(Row, element(1, nit_el_scroll:thumb(Height, Total,
+                          nit_el_scroll:thumb_drag(Height, Total, 0, 0, Row))))
+         || Row <- lists:seq(0, Height - Size)],
+        %% Pressing anywhere on the thumb grabs it without scrolling.
+        [begin
+             {Top, Size} = nit_el_scroll:thumb(Height, Total, Offset),
+             [?assertEqual({Offset, Row - Top},
+                           nit_el_scroll:thumb_press(Height, Total, Offset, Row))
+              || Row <- lists:seq(Top, Top + Size - 1)]
+         end || Offset <- lists:seq(0, MaxOffset)]
+    end) || {Height, Total} <- [{2, 3}, {4, 8}, {5, 6}, {10, 12}, {10, 100}]].
+
+scrollbar_track_press_centers_thumb_on_pointer_test() ->
+    %% Four rows over eight lines: a two-row thumb with two spare track rows.
+    ?assertEqual({2, 1}, nit_el_scroll:thumb_press(4, 8, 0, 2)),
+    ?assertEqual({4, 1}, nit_el_scroll:thumb_press(4, 8, 0, 3)),
+    ?assertEqual({0, 1}, nit_el_scroll:thumb_press(4, 8, 4, 0)),
+    %% A one-row track has no room to move the thumb.
+    ?assertEqual({1, 0}, nit_el_scroll:thumb_press(1, 3, 1, 0)).
+
+scrollbar_press_and_drag_use_resolved_viewport_test() ->
+    Bounds = #bounds{x = 3, y = 4, width = 6, height = 4},
+    Lines = [#text{content = integer_to_binary(N)} || N <- lists:seq(1, 8)],
+    Scroll = #scroll{id = scroll, children = Lines},
+    %% The bar is the viewport's last column; rows are one-based.
+    ?assertEqual(not_found, nit_el_scroll:scrollbar_press(Scroll, 8, 6, Bounds)),
+    ?assertEqual(not_found, nit_el_scroll:scrollbar_press(Scroll, 9, 4, Bounds)),
+    ?assertEqual(not_found, nit_el_scroll:scrollbar_press(Scroll, 9, 9, Bounds)),
+    ?assertEqual(not_found, nit_el_scroll:scrollbar_press(
+                                Scroll#scroll{show_scrollbar = false}, 9, 6, Bounds)),
+    ?assertEqual(not_found, nit_el_scroll:scrollbar_press(
+                                Scroll#scroll{children = tl(tl(tl(tl(Lines))))}, 9, 6, Bounds)),
+    ?assertMatch({ok, #scroll{offset = 0}, 1}, nit_el_scroll:scrollbar_press(Scroll, 9, 6, Bounds)),
+    {ok, Pressed, Grab} = nit_el_scroll:scrollbar_press(Scroll, 9, 7, Bounds),
+    ?assertEqual({2, 1}, {Pressed#scroll.offset, Grab}),
+    ?assertMatch(#scroll{offset = 4}, nit_el_scroll:scrollbar_drag(Pressed, Grab, 99, Bounds)),
+    ?assertMatch(#scroll{offset = 0}, nit_el_scroll:scrollbar_drag(Pressed, Grab, 0, Bounds)).
+
 tree(Height) ->
     #tree{id = tree, height = Height,
           nodes = [#tree_node{id = N} || N <- lists:seq(1, 30)]}.

@@ -11,7 +11,8 @@
 %% Find interactive element at given screen coordinates
 -spec find_at(term(), integer(), integer(), #bounds{}) ->
     {tab, term(), term()} | {button, term()} | {input, term()} | {text_view, term()} |
-    {box, term()} | {scroll, term()} | {tabs_container, term()} | {table, term()} |
+    {box, term()} | {scroll, term()} | {scrollbar, term()} | {tabs_container, term()} |
+    {table, term()} |
     {table_header, term(), term()} | {table_row, term(), integer()} | {list, term()} |
     {table_cell, term(), pos_integer(), term()} |
     {tree, term()} | {tree_node, term(), term()} | {tree_toggle, term(), term()} |
@@ -283,13 +284,14 @@ find_at_impl(#scroll{id = Id, children = Children, x = X, y = Y, width = W, heig
             ChildHeights = nit_layout:calculate_vbox_heights(Children, ContentBounds, 0),
             %% The scrollbar covers this column, even if a child's fixed width
             %% extends into it. Otherwise interactive children take precedence.
-            ChildHit = case ShowBar andalso TotalHeight > Height andalso
-                            Col =:= ActualX + Width of
+            OnBar = ShowBar andalso TotalHeight > Height andalso Col =:= ActualX + Width,
+            ChildHit = case OnBar of
                 true -> not_found;
                 false -> find_in_children_vbox(lists:zip(Children, ChildHeights),
                                                Col, Row, ContentBounds, 0)
             end,
             case ChildHit of
+                not_found when OnBar, Id =/= undefined -> {scrollbar, Id};
                 not_found when Focusable, Id =/= undefined -> {scroll, Id};
                 Found -> Found
             end

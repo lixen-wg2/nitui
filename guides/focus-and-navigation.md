@@ -95,8 +95,8 @@ action. `nit_hit:find_at/4` resolves the coordinate to one of `{button, Id}`,
 `{table_row, Id, RowIdx}`, `{table_header, Id, ColumnId}` or
 `{table_cell, Id, RowIdx, ColumnId}`.
 
-Clicks on a non-focusable element do not move focus. Wheel scrolling acts on
-the element under the pointer, focused or not.
+Clicks on a non-focusable element do not move focus. Wheel scrolling and
+scrollbar dragging act on the element under the pointer, focused or not.
 
 ## Focus across rebuilds
 

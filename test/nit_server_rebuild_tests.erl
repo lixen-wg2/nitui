@@ -147,6 +147,75 @@ scroll_click_does_not_swallow_button_test() ->
         ?MODULE, State, Tree, undefined, {mouse, click, left, 2, 1}),
     ?assertEqual([{click, run, undefined}], maps:get(events, NewState)).
 
+scrollbar_drag_scrolls_viewport_and_focuses_only_focusable_test_() ->
+    [?_test(begin
+        Tree = scrollbar_tree(Focusable),
+        State = #{tree => Tree, events => []},
+        %% The two-row thumb starts on rows 1-2 of the bar in column 13.
+        Steps = [{{mouse, click, left, 13, 2}, 0},
+                 {{mouse, motion, left, 13, 3}, 2},
+                 {{mouse, motion, left, 13, 9}, 4},
+                 {{mouse, release, left, 13, 9}, 4},
+                 {{mouse, motion, left, 13, 1}, 4}],
+        lists:foldl(fun({Event, Offset}, Prefix) ->
+            Events = Prefix ++ [Event],
+            {NewState, NewTree, undefined} =
+                nit_server:input_sequence_for_test(?MODULE, State, Tree, undefined, Events),
+            ?assertEqual([], maps:get(events, NewState)),
+            ?assertMatch(#scroll{offset = Offset}, nit_focus:find_element(NewTree, log_scroll)),
+            Events
+        end, [], Steps),
+        %% Page Down follows focus: the viewport only takes it when focusable.
+        Paged = [{mouse, click, left, 13, 1}, {mouse, release, left, 13, 1}, {key, page_down}],
+        {_, PagedTree, undefined} =
+            nit_server:input_sequence_for_test(?MODULE, State, Tree, undefined, Paged),
+        {ScrollOffset, MenuSelected} = case Focusable of
+            true -> {4, 0};
+            false -> {0, 1}
+        end,
+        ?assertMatch(#scroll{offset = ScrollOffset}, nit_focus:find_element(PagedTree, log_scroll)),
+        ?assertMatch(#list{selected = MenuSelected}, nit_focus:find_element(PagedTree, menu))
+    end) || Focusable <- [true, false]].
+
+scrollbar_track_press_jumps_and_keeps_dragging_test() ->
+    Tree = scrollbar_tree(true),
+    State = #{tree => Tree, events => []},
+    {_, Jumped, undefined} = nit_server:input_for_test(
+        ?MODULE, State, Tree, undefined, {mouse, click, left, 13, 4}),
+    ?assertMatch(#scroll{offset = 4}, nit_focus:find_element(Jumped, log_scroll)),
+    {_, Dragged, undefined} = nit_server:input_sequence_for_test(
+        ?MODULE, State, Tree, undefined,
+        [{mouse, click, left, 13, 4}, {mouse, motion, left, 13, 2}]),
+    ?assertMatch(#scroll{offset = 0}, nit_focus:find_element(Dragged, log_scroll)).
+
+scrollbar_drag_survives_rebuilds_but_not_modal_or_resize_test_() ->
+    [?_test(begin
+        Tree = scrollbar_tree(true),
+        State = #{tree => Tree, events => []},
+        Events = [{mouse, click, left, 13, 1} | Transition] ++ [{mouse, motion, left, 13, 2}],
+        {_, NewTree, undefined} =
+            nit_server:input_sequence_for_test(?MODULE, State, Tree, undefined, Events),
+        ?assertMatch(#scroll{offset = Offset}, nit_focus:find_element(NewTree, log_scroll))
+    end) || {Transition, Offset} <- [
+        {[], 2},
+        {[{test_info, refresh_tick}], 2},
+        {[{test_cast, {update, fun(S) -> S end}}], 2},
+        {[{test_cast, {set_modal, #modal{children = [#text{content = <<"Modal">>}]}}},
+          {test_cast, close_modal}], 0},
+        {[{test_info, {resize, 80, 24}}], 0},
+        {[{char, $x}], 0}
+    ]].
+
+scrollbar_tree(Focusable) ->
+    %% Eight lines in a four-row viewport give a two-row thumb over two spare rows.
+    #hbox{height = 4, children = [
+        #box{id = sidebar, width = 8, height = 4, focusable = true, children = [
+            #list{id = menu, focusable = true, height = 4, items = [<<"One">>, <<"Two">>]}
+        ]},
+        #scroll{id = log_scroll, width = 5, height = 4, focusable = Focusable,
+                children = [#text{content = integer_to_binary(N)} || N <- lists:seq(1, 8)]}
+    ]}.
+
 input_tree(Value, Pos) ->
     #box{id = box, focusable = true, children = [
         #input{id = input, focusable = true, value = Value, cursor_pos = Pos}

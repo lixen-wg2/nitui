@@ -242,13 +242,18 @@ scroll_hit_interactive_child_after_scrollbar_reflow_test() ->
     ?assertEqual({scroll, log_scroll}, nit_hit:find_at(Tree, 1, 1, Bounds)),
     ?assertEqual({button, tail_button}, nit_hit:find_at(Tree, 1, 2, Bounds)),
     %% The button's auto width must not claim the scrollbar or spill outside.
-    ?assertEqual({scroll, log_scroll}, nit_hit:find_at(Tree, 5, 2, Bounds)),
+    ?assertEqual({scrollbar, log_scroll}, nit_hit:find_at(Tree, 5, 2, Bounds)),
     ?assertEqual(not_found, nit_hit:find_at(Tree, 6, 2, Bounds)),
     ?assertEqual(not_found, nit_hit:find_at(Tree, 1, 3, Bounds)),
     ?assertEqual({button, tail_button},
                  nit_hit:find_at(Tree#scroll{focusable = false}, 1, 2, Bounds)),
-    ?assertEqual(not_found,
+    %% Like the wheel, the scrollbar works without focusability but needs an id.
+    ?assertEqual({scrollbar, log_scroll},
                  nit_hit:find_at(Tree#scroll{focusable = false}, 5, 2, Bounds)),
+    ?assertEqual(not_found,
+                 nit_hit:find_at(Tree#scroll{id = undefined}, 5, 2, Bounds)),
+    ?assertEqual({scroll, log_scroll},
+                 nit_hit:find_at(Tree#scroll{show_scrollbar = false}, 5, 1, Bounds)),
     ?assertEqual(not_found,
                  nit_hit:find_at(Tree#scroll{visible = false}, 1, 2, Bounds)).
 

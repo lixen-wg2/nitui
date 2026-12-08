@@ -50,10 +50,11 @@ runs.
 |--------|--------|
 | Left click | Focus and act on the element under the cursor |
 | Left drag | Extend a text-view selection |
+| Left press / drag on a scrollbar | Grab the thumb, or move it to the pointer from the track, and drag it |
 | Wheel up / down | Scroll the element under the pointer by one line |
 
 Clicks resolve through `nit_hit:find_at/4` to buttons, inputs, text views,
-lists, tabs, table rows, table headers and clickable table cells.
+lists, tabs, scrollbars, table rows, table headers and clickable table cells.
 Unrecognised mouse events are dropped rather than forwarded.
 
 ## Forwarded to the application
